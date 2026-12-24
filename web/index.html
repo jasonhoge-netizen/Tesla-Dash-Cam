@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TeslaCam viewer</title>
+<meta name="claude:search" content="A phone-friendly viewer for Tesla dashcam and Sentry Mode footage. Pick the clip files from a USB drive or the Files app and it groups them into events and plays every camera angle in sync, with a scrubber, speed control and single, focus and grid layouts. Dark dashcam-style interface; clips stay on the device. Also called a Tesla dash cam player or Sentry clip viewer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* Layout idea: one column, phone first. Video stage on top, transport under the thumb, event list below. */
+  color-scheme: dark;
+  --asphalt:#14171c;      /* page */
+  --panel:#1d2128;        /* raised surfaces */
+  --line:#2e343f;         /* hairlines, idle controls */
+  --ink:#ebe8e1;          /* primary text */
+  --mute:#99a1ae;         /* secondary text */
+  --amber:#f2a93b;        /* accent: turn-signal amber */
+  --sentry:#e5484d;       /* event marker, errors */
+  --display:"Barlow Condensed","Arial Narrow",Arial,sans-serif;
+  --body:"Barlow","Helvetica Neue",Arial,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--asphalt);color:var(--ink);font:400 16px/1.45 var(--body);-webkit-text-size-adjust:100%}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;-webkit-tap-highlight-color:transparent}
+:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+[hidden]{display:none!important}
+
+.wrap{max-width:860px;margin:0 auto;padding:12px 16px 40px;display:flex;flex-direction:column;gap:16px}
+
+header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.mark{font:700 22px/1 var(--display);letter-spacing:.06em;text-transform:uppercase;margin:0;display:flex;align-items:center;gap:8px}
+.mark i{width:10px;height:10px;border-radius:50%;background:var(--sentry);display:block}
+.pick{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 16px;border-radius:8px;background:var(--amber);color:#1a1204;font-weight:600;cursor:pointer;position:relative;overflow:hidden}
+.pick input{position:absolute;inset:0;opacity:0;cursor:pointer;font-size:0}
+.pick:focus-within{outline:2px solid var(--ink);outline-offset:2px}
+.pick.quiet{background:transparent;color:var(--ink);border:1px solid var(--line)}
+
+/* start screen */
+.start{display:flex;flex-direction:column;gap:20px;padding-top:8px}
+.start h2{font:700 40px/1 var(--display);text-transform:uppercase;letter-spacing:.02em;margin:0;text-wrap:balance}
+.start p{margin:0;color:var(--mute);max-width:60ch}
+.start .pick{align-self:flex-start;min-height:52px;padding:0 24px;font-size:18px}
+.rig{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.rig svg{width:120px;height:auto;flex:none}
+.rig ul{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(2,auto);gap:4px 20px;font-size:14px;color:var(--mute)}
+.rig b{color:var(--ink);font-weight:500}
+.steps{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:12px;counter-reset:s}
+.steps li{counter-increment:s;display:grid;grid-template-columns:28px 1fr;gap:10px;max-width:62ch}
+.steps li::before{content:counter(s);font:700 20px/1.3 var(--display);color:var(--amber)}
+.fine{font-size:14px}
+
+/* stage */
+.stage{display:grid;gap:4px;align-items:center}
+.tile{position:relative;background:#000;border-radius:6px;overflow:hidden;aspect-ratio:4/3;padding:0;border:0;display:block;width:100%}
+.tile video{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none}
+.tile .tag{position:absolute;left:6px;top:6px;font:600 12px/1 var(--display);letter-spacing:.08em;text-transform:uppercase;background:rgba(10,12,15,.72);padding:4px 6px;border-radius:4px}
+.tile .msg{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:8px;font-size:12px;color:var(--mute);background:#0c0e11}
+.tile.empty .msg,.tile.error .msg{display:flex}
+.tile.error .msg{color:var(--sentry)}
+.stage.focus{grid-template-columns:repeat(var(--others,1),1fr)}
+.stage.focus .tile.main,.stage.single .tile.main{grid-column:1/-1;order:-1}
+.stage.focus .tile:not(.main) .tag{font-size:10px;padding:3px 4px;left:3px;top:3px}
+.stage.single .tile:not(.main){display:none}
+.stage.grid{grid-template-columns:repeat(2,1fr)}
+.stage.grid .tile.main{outline:1px solid var(--amber);outline-offset:-1px}
+@media (min-width:720px){
+  .stage.grid.six{grid-template-columns:repeat(3,1fr)}
+  .stage.grid.six .tile{order:var(--o)}
+}
+.stage:fullscreen{background:#000;align-content:center;padding:8px}
+
+.alert{background:#2a1517;border:1px solid var(--sentry);border-radius:8px;padding:10px 12px;font-size:14px}
+
+/* transport */
+.now{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.clock{font:500 15px/1.2 var(--mono);font-variant-numeric:tabular-nums}
+.pos{font:400 13px/1.2 var(--mono);color:var(--mute);font-variant-numeric:tabular-nums}
+.track{position:relative;padding:6px 0}
+.track input{width:100%;margin:0;height:32px;background:transparent;-webkit-appearance:none;appearance:none;display:block}
+.track input::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(to right,var(--amber) var(--p,0%),var(--line) var(--p,0%))}
+.track input::-moz-range-track{height:6px;border-radius:3px;background:var(--line)}
+.track input::-moz-range-progress{height:6px;border-radius:3px;background:var(--amber)}
+.track input::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--ink);margin-top:-8px;border:0}
+.track input::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:var(--ink);border:0}
+.flag{position:absolute;top:8px;width:4px;height:28px;margin-left:-2px;background:var(--sentry);border-radius:2px;pointer-events:none}
+.keys{display:flex;justify-content:center;align-items:center;gap:8px}
+.key{width:48px;height:48px;border-radius:50%;border:1px solid var(--line);background:var(--panel);display:grid;place-items:center;padding:0}
+.key svg{width:22px;height:22px;fill:currentColor}
+.key.play{width:64px;height:64px;background:var(--amber);border-color:var(--amber);color:#1a1204}
+.key.play svg{width:28px;height:28px}
+.key small{font:600 13px/1 var(--display)}
+.opts{display:flex;gap:10px 16px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{min-width:48px;min-height:40px;padding:0 12px;border:0;background:transparent;color:var(--mute);font-weight:500;font-size:14px}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"]{background:var(--panel);color:var(--amber)}
+.txt{min-height:40px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:transparent;font-size:14px;font-weight:500}
+.txt.hot{border-color:var(--sentry);color:var(--ink)}
+
+/* events */
+.list h2{font:700 18px/1 var(--display);letter-spacing:.08em;text-transform:uppercase;margin:8px 0 10px;color:var(--mute)}
+.events{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.ev{width:100%;text-align:left;display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:12px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);border-left:4px solid var(--line)}
+.ev[aria-current="true"]{border-left-color:var(--amber)}
+.ev .when{font-weight:600}
+.ev .len{font:400 13px/1.6 var(--mono);color:var(--mute);font-variant-numeric:tabular-nums}
+.ev .why{grid-column:1/-1;font-size:14px;color:var(--mute);overflow-wrap:anywhere}
+.ev .why b{color:var(--sentry);font-weight:500}
+.note{font-size:14px;color:var(--mute);margin:8px 0 0}
+.drop{outline:2px dashed var(--amber);outline-offset:-6px}
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap">
+  <header>
+    <h1 class="mark"><i></i>TeslaCam viewer</h1>
+    <label class="pick quiet" id="addMore" hidden>Add clips<input type="file" id="files2" multiple accept="video/mp4,video/quicktime,.mp4,.mov,.json,application/json"></label>
+  </header>
+  <div class="alert" id="alert" hidden></div>
+
+  <section class="start" id="start">
+    <h2>Every camera, in sync, on your phone</h2>
+    <p>Open the clips from your car's USB drive and watch all angles of a drive or Sentry event together. The clips play straight from your phone and are not uploaded anywhere.</p>
+    <label class="pick">Choose clips<input type="file" id="files1" multiple accept="video/mp4,video/quicktime,.mp4,.mov,.json,application/json"></label>
+    <ol class="steps">
+      <li>Plug the car's USB drive into your iPhone, or copy the TeslaCam folder into the Files app.</li>
+      <li>Tap Choose clips, then Choose Files. Open an event folder inside SavedClips or SentryClips.</li>
+      <li>Tap the ⋯ menu, tap Select, then Select All, then Open. Include event.json so the trigger time shows on the timeline.</li>
+    </ol>
+    <div class="rig" aria-label="Camera positions">
+      <svg viewBox="0 0 120 190" role="img" aria-label="Top view of a car with six cameras">
+        <rect x="30" y="15" width="60" height="160" rx="24" fill="#1d2128" stroke="#99a1ae" stroke-width="2"/>
+        <rect x="38" y="52" width="44" height="26" rx="6" fill="#14171c" stroke="#2e343f"/>
+        <rect x="40" y="128" width="40" height="20" rx="5" fill="#14171c" stroke="#2e343f"/>
+        <g fill="#f2a93b"><circle cx="60" cy="50" r="5"/><circle cx="60" cy="172" r="5"/><circle cx="30" cy="70" r="5"/><circle cx="90" cy="70" r="5"/><circle cx="33" cy="98" r="5"/><circle cx="87" cy="98" r="5"/></g>
+      </svg>
+      <ul>
+        <li><b>Front</b> windshield</li><li><b>Back</b> above the plate</li>
+        <li><b>Left</b> fender repeater</li><li><b>Right</b> fender repeater</li>
+        <li><b>Left pillar</b> newer cars</li><li><b>Right pillar</b> newer cars</li>
+      </ul>
+    </div>
+    <p class="fine">If a clip will not play, the car may have encrypted it. Decrypt it with Tesla's own dashcam viewer first, then open the decrypted files here.</p>
+  </section>
+
+  <section id="player" hidden>
+    <div style="display:flex;flex-direction:column;gap:12px">
+      <div class="stage focus" id="stage"></div>
+      <div class="now"><span class="clock" id="clock">--</span><span class="pos" id="pos">0:00 / 0:00</span></div>
+      <div class="track"><input type="range" id="scrub" min="0" max="60" step="0.05" value="0" aria-label="Position in event"><span class="flag" id="flag" hidden></span></div>
+      <div class="keys">
+        <button class="key" id="prevSeg" aria-label="Previous minute"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+        <button class="key" id="back10" aria-label="Back 10 seconds"><small>−10</small></button>
+        <button class="key play" id="play" aria-label="Play"><svg viewBox="0 0 24 24" id="playIcon"><path d="M7 4v16l14-8z"/></svg></button>
+        <button class="key" id="fwd10" aria-label="Forward 10 seconds"><small>+10</small></button>
+        <button class="key" id="nextSeg" aria-label="Next minute"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+      </div>
+      <div class="opts">
+        <div class="seg" id="rates" role="group" aria-label="Speed">
+          <button data-r="0.5">0.5×</button><button data-r="1" aria-pressed="true">1×</button><button data-r="2">2×</button><button data-r="4">4×</button>
+        </div>
+        <div class="seg" id="layouts" role="group" aria-label="Layout">
+          <button data-l="single">Single</button><button data-l="focus" aria-pressed="true">Focus</button><button data-l="grid">Grid</button>
+        </div>
+        <button class="txt hot" id="toEvent" hidden>Jump to trigger</button>
+        <button class="txt" id="full">Full screen</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="list" id="list" hidden>
+    <h2 id="listHead">Events</h2>
+    <ul class="events" id="events"></ul>
+    <p class="note" id="note" hidden></p>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const CAMS = [['front','Front'],['back','Back'],['left_repeater','Left'],['right_repeater','Right'],['left_pillar','Left pillar'],['right_pillar','Right pillar'],['clip','Clip']];
+const LABEL = Object.fromEntries(CAMS);
+const ORDER3 = {left_pillar:0,front:1,right_pillar:2,left_repeater:3,back:4,right_repeater:5};
+const NAME_RE = /(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})-(front|back|rear|left_repeater|right_repeater|left_pillar|right_pillar)/i;
+const REASONS = {
+  user_interaction_dashcam_icon_tapped:'Saved from the dashcam icon',
+  user_interaction_dashcam_panel_save:'Saved from the dashcam panel',
+  user_interaction_honk:'Saved by honking',
+  sentry_aware_object_detection:'Sentry: something came close',
+  sentry_aware_accel:'Sentry: car was bumped',
+  sentry_panic_accel:'Sentry alarm: car was hit'
+};
+
+const pool = new Map();       // every file picked so far
+let events = [];
+let ev = null;                // event on screen
+let tiles = {};               // cam -> {el, video, url, has}
+const S = {seg:0, playing:false, rate:1, layout:'focus', main:'front', master:null, dragging:false, lastSeek:0, frame:0};
+
+/* ---------- reading the picked files ---------- */
+
+async function addFiles(list){
+  for (const f of list) pool.set(f.name+'|'+f.size+'|'+f.lastModified, f);
+  const segMap = new Map(), jsons = [], loose = [];
+  let skipped = 0;
+  for (const f of pool.values()){
+    const isVideo = /^video\//.test(f.type) || /\.(mp4|mov|m4v)$/i.test(f.name);
+    const m = isVideo && NAME_RE.exec(f.name);
+    if (m){
+      const key = m.slice(1,7).join('');
+      let s = segMap.get(key);
+      if (!s){ s = {start:new Date(+m[1],m[2]-1,+m[3],+m[4],+m[5],+m[6]).getTime(), files:{}, dur:60, off:0}; segMap.set(key,s); }
+      let cam = m[7].toLowerCase(); if (cam==='rear') cam='back';
+      s.files[cam] = f;
+    } else if (/\.json$/i.test(f.name)) jsons.push(f);
+    else if (isVideo) loose.push(f);
+    else if (!/\.(png|jpe?g)$/i.test(f.name)) skipped++;
+  }
+  const segs = [...segMap.values()].sort((a,b)=>a.start-b.start);
+  const out = [];
+  let cur = null;
+  for (const s of segs){
+    if (cur && s.start - cur.segs[cur.segs.length-1].start <= 90000) cur.segs.push(s);
+    else { cur = {id:'e'+s.start, start:s.start, segs:[s], info:null}; out.push(cur); }
+  }
+  for (const e of out){
+    e.cams = CAMS.map(c=>c[0]).filter(c=>e.segs.some(s=>s.files[c]));
+    e.segs.forEach((s,i)=>{ const n=e.segs[i+1]; if (n) s.dur=Math.min(60,(n.start-s.start)/1000); });
+    measure(e);
+  }
+  for (const f of jsons){
+    try{
+      const j = JSON.parse(await f.text());
+      const ts = Date.parse(j.timestamp);
+      if (!isFinite(ts)) continue;
+      const e = out.find(e=>ts>=e.start-60000 && ts<=e.start+e.total*1000+120000);
+      if (e) e.info = {ts, reason:j.reason||'', city:j.city||''};
+    }catch(_){}
+  }
+  for (const f of loose) out.push({id:'c'+f.name+f.size, start:f.lastModified, name:f.name, segs:[{start:f.lastModified, files:{clip:f}, dur:60, off:0}], cams:['clip'], info:null, total:60});
+  out.sort((a,b)=>b.start-a.start);
+  events = out;
+
+  $('start').hidden = events.length>0;
+  $('player').hidden = $('list').hidden = $('addMore').hidden = !events.length;
+  const note = $('note');
+  note.hidden = !skipped && events.length>0;
+  note.textContent = !events.length ? '' : skipped ? skipped+' file'+(skipped>1?'s were':' was')+' skipped because '+(skipped>1?'they are':'it is')+' not a video.' : '';
+  if (!events.length){
+    $('start').hidden = false;
+    alertMsg(pool.size ? 'None of those files are videos. Pick the .mp4 files inside a TeslaCam event folder.' : '');
+    return;
+  }
+  const same = ev && events.find(e=>e.id===ev.id && e.segs.length===ev.segs.length && e.cams.length===ev.cams.length);
+  if (same){ same.segs = ev.segs; same.total = ev.total; ev = same; paintList(); }
+  else openEvent(events[0], false);
+}
+
+function measure(e){
+  e.segs.forEach(s=>{ s.off=(s.start-e.start)/1000; });
+  const last = e.segs[e.segs.length-1];
+  e.total = last.off + last.dur;
+}
+
+/* ---------- player ---------- */
+
+function openEvent(e, autoplay){
+  closeTiles();
+  ev = e; S.seg = 0; S.playing = !!autoplay;
+  if (!e.cams.includes(S.main)) S.main = e.cams[0];
+  const stage = $('stage');
+  stage.textContent = '';
+  tiles = {};
+  for (const cam of e.cams){
+    const el = document.createElement('button');
+    el.className = 'tile'; el.type = 'button';
+    el.style.setProperty('--o', ORDER3[cam] ?? 0);
+    el.setAttribute('aria-label', LABEL[cam]+' camera');
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.setAttribute('muted',''); v.setAttribute('playsinline',''); v.setAttribute('webkit-playsinline','');
+    const tag = document.createElement('span'); tag.className='tag'; tag.textContent = LABEL[cam];
+    const msg = document.createElement('span'); msg.className='msg';
+    el.append(v, tag, msg);
+    const t = tiles[cam] = {cam, el, video:v, msg, url:null, has:false, bad:false, want:0};
+    v.addEventListener('loadedmetadata', ()=>onMeta(t));
+    v.addEventListener('ended', ()=>{ if (v===S.master) onMasterEnd(); });
+    v.addEventListener('error', ()=>{ if (t.has) onBad(t); });
+    el.addEventListener('click', ()=>tapTile(cam));
+    stage.append(el);
+  }
+  $('layouts').hidden = e.cams.length<2;
+  applyLayout();
+  loadSeg(0, 0);
+  const hasFlag = !!flagTime();
+  $('toEvent').hidden = !hasFlag;
+  paintList(); paint(true);
+}
+
+function closeTiles(){
+  for (const t of Object.values(tiles)){
+    t.video.pause(); t.video.removeAttribute('src'); t.video.load();
+    if (t.url) URL.revokeObjectURL(t.url);
+  }
+}
+
+function layout(){ return ev.cams.length<2 ? 'single' : S.layout; }
+function active(cam){ return layout()!=='single' || cam===S.main; }
+
+function applyLayout(){
+  const stage = $('stage'), l = layout();
+  stage.className = 'stage '+l+(ev.cams.length>4?' six':'');
+  stage.style.setProperty('--others', Math.max(1, ev.cams.length-1));
+  for (const t of Object.values(tiles)) t.el.classList.toggle('main', t.cam===S.main);
+  for (const b of $('layouts').children) b.setAttribute('aria-pressed', b.dataset.l===S.layout);
+}
+
+function loadSeg(i, at){
+  S.seg = i;
+  const seg = ev.segs[i];
+  alertMsg('');
+  for (const t of Object.values(tiles)){
+    const v = t.video;
+    if (t.url){ URL.revokeObjectURL(t.url); t.url=null; }
+    const f = active(t.cam) ? seg.files[t.cam] : null;
+    t.bad = false; t.el.classList.remove('error','empty');
+    if (!f){
+      t.has = false;
+      v.removeAttribute('src'); v.load();
+      if (active(t.cam)){ t.el.classList.add('empty'); t.msg.textContent = 'No footage this minute'; }
+      continue;
+    }
+    t.has = true; t.want = at;
+    t.url = URL.createObjectURL(f);
+    v.src = t.url + '#t=' + Math.max(0.01, at).toFixed(2);
+    v.load();
+  }
+  pickMaster();
+  if (S.playing) playAll();
+}
+
+function pickMaster(){
+  const ok = t => t && t.has && !t.bad;
+  const t = ok(tiles[S.main]) ? tiles[S.main] : Object.values(tiles).find(ok);
+  S.master = t ? t.video : null;
+}
+
+function onMeta(t){
+  const v = t.video;
+  if (v.videoWidth) t.el.style.aspectRatio = v.videoWidth+' / '+v.videoHeight;
+  v.playbackRate = S.rate;
+  if (t.want > 0.05 && Math.abs(v.currentTime - t.want) > 0.2){ try{ v.currentTime = Math.min(t.want, Math.max(0, v.duration-0.1)); }catch(_){} }
+  if (v===S.master && isFinite(v.duration)){ ev.segs[S.seg].dur = v.duration; measure(ev); paintList(); }
+  if (S.playing) v.play().catch(()=>{});
+}
+
+function onBad(t){
+  t.bad = true; t.el.classList.add('error'); t.msg.textContent = 'Cannot play this file';
+  if (t.video===S.master) pickMaster();
+  const loaded = Object.values(tiles).filter(x=>x.has);
+  if (loaded.length && loaded.every(x=>x.bad)){
+    S.playing = false;
+    alertMsg("These clips will not play in this browser. If your car encrypts dashcam footage, decrypt them with Tesla's own dashcam viewer first, then open the decrypted files here.");
+  }
+}
+
+function onMasterEnd(){
+  if (S.seg < ev.segs.length-1) loadSeg(S.seg+1, 0);
+  else { S.playing = false; pauseAll(); }
+}
+
+function playAll(){ for (const t of Object.values(tiles)) if (t.has && !t.bad) t.video.play().catch(()=>{}); }
+function pauseAll(){ for (const t of Object.values(tiles)) t.video.pause(); }
+function toggle(){
+  if (!ev) return;
+  S.playing = !S.playing;
+  if (S.playing){
+    if (S.master && S.master.ended) seek(0);
+    playAll();
+  } else pauseAll();
+  paint(true);
+}
+
+function local(){ return S.master ? (S.master.currentTime||0) : 0; }
+function globalTime(){ return ev.segs[S.seg].off + local(); }
+
+function seek(T){
+  if (!ev) return;
+  T = Math.max(0, Math.min(T, ev.total-0.1));
+  let i = 0;
+  ev.segs.forEach((s,k)=>{ if (s.off<=T) i=k; });
+  const seg = ev.segs[i];
+  const at = Math.max(0, Math.min(T-seg.off, seg.dur-0.15));
+  if (i===S.seg){
+    for (const t of Object.values(tiles)) if (t.has && !t.bad){
+      t.want = at;
+      try{ t.video.currentTime = isFinite(t.video.duration) ? Math.min(at, t.video.duration-0.05) : at; }catch(_){}
+    }
+    if (S.playing) playAll();
+  } else loadSeg(i, at);
+}
+
+function tapTile(cam){
+  if (cam===S.main && layout()!=='grid'){ toggle(); return; }
+  const at = local();
+  S.main = cam;
+  if (layout()==='grid') S.layout = 'focus';
+  applyLayout();
+  if (!tiles[cam].has && ev.segs[S.seg].files[cam]) loadSeg(S.seg, at); else pickMaster();
+}
+
+function setLayout(l){
+  const at = local(), was = layout();
+  S.layout = l; applyLayout();
+  if (was==='single' || l==='single') loadSeg(S.seg, at);
+}
+
+function flagTime(){
+  if (!ev || !ev.info) return 0;
+  const t = (ev.info.ts - ev.start)/1000;
+  return t>0 && t<ev.total ? t : 0;
+}
+
+/* ---------- drawing ---------- */
+
+const fmtDay = new Intl.DateTimeFormat(undefined,{weekday:'short',month:'short',day:'numeric',year:'numeric'});
+const fmtTime = new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
+const fmtClock = new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'});
+function mmss(s){ s=Math.max(0,Math.round(s)); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
+
+function reasonText(r){
+  if (!r) return '';
+  const k = Object.keys(REASONS).find(k=>r.startsWith(k));
+  return k ? REASONS[k] : r.replace(/_/g,' ');
+}
+
+function paintList(){
+  const ul = $('events'); ul.textContent = '';
+  $('listHead').textContent = events.length+' event'+(events.length>1?'s':'');
+  for (const e of events){
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.className='ev'; b.type='button';
+    if (e===ev) b.setAttribute('aria-current','true');
+    const when = document.createElement('span'); when.className='when';
+    when.textContent = fmtDay.format(e.start)+', '+fmtTime.format(e.start);
+    const len = document.createElement('span'); len.className='len';
+    len.textContent = mmss(e.total)+' · '+e.cams.length+' cam'+(e.cams.length>1?'s':'');
+    const why = document.createElement('span'); why.className='why';
+    if (e.info && e.info.reason){ const s=document.createElement('b'); s.textContent=reasonText(e.info.reason); why.append(s); if (e.info.city) why.append(' · '+e.info.city); }
+    else why.textContent = e.name || (e.info && e.info.city) || e.segs.length+' one-minute clip'+(e.segs.length>1?'s':'');
+    b.append(when,len,why);
+    b.addEventListener('click',()=>{ openEvent(e,true); $('wrap').scrollIntoView({block:'start'}); });
+    li.append(b); ul.append(li);
+  }
+}
+
+function alertMsg(text){ const a=$('alert'); a.hidden=!text; a.textContent=text; }
+
+let lastPlaying = null;
+function paint(force){
+  if (!ev) return;
+  const g = globalTime();
+  const scrub = $('scrub');
+  if (scrub.max != ev.total) scrub.max = ev.total;
+  if (!S.dragging){ scrub.value = g; }
+  const shown = S.dragging ? +scrub.value : g;
+  scrub.style.setProperty('--p', (ev.total ? shown/ev.total*100 : 0)+'%');
+  $('pos').textContent = mmss(shown)+' / '+mmss(ev.total);
+  $('clock').textContent = fmtClock.format(ev.start + shown*1000);
+  if (force || lastPlaying!==S.playing){
+    lastPlaying = S.playing;
+    $('playIcon').innerHTML = S.playing ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4v16l14-8z"/>';
+    $('play').setAttribute('aria-label', S.playing?'Pause':'Play');
+  }
+  const ft = flagTime(), flag = $('flag');
+  flag.hidden = !ft;
+  if (ft) flag.style.left = 'calc(11px + (100% - 22px) * '+(ft/ev.total)+')';
+}
+
+function tick(){
+  if (ev){
+    paint(false);
+    if (++S.frame % 20 === 0 && S.master && !S.master.seeking){
+      const m = S.master;
+      for (const t of Object.values(tiles)){
+        const v = t.video;
+        if (!t.has || t.bad || v===m || v.readyState<2 || v.seeking) continue;
+        const target = isFinite(v.duration) ? Math.min(m.currentTime, v.duration-0.05) : m.currentTime;
+        if (Math.abs(v.currentTime-target) > 0.3) { try{ v.currentTime = target; }catch(_){} }
+        if (S.playing && !m.paused && v.paused && !v.ended) v.play().catch(()=>{});
+      }
+    }
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+/* ---------- controls ---------- */
+
+for (const id of ['files1','files2']) $(id).addEventListener('change', e=>{ const fs=[...e.target.files]; e.target.value=''; if (fs.length) addFiles(fs); });
+$('play').addEventListener('click', toggle);
+$('back10').addEventListener('click', ()=>seek(globalTime()-10));
+$('fwd10').addEventListener('click', ()=>seek(globalTime()+10));
+$('prevSeg').addEventListener('click', ()=>{ if (ev) seek(local()>3 || S.seg===0 ? ev.segs[S.seg].off : ev.segs[S.seg-1].off); });
+$('nextSeg').addEventListener('click', ()=>{ if (ev && S.seg<ev.segs.length-1) seek(ev.segs[S.seg+1].off); });
+$('toEvent').addEventListener('click', ()=>{ const t=flagTime(); if (t) seek(Math.max(0,t-10)); });
+$('scrub').addEventListener('input', e=>{
+  S.dragging = true;
+  const now = performance.now();
+  if (now-S.lastSeek > 150){ S.lastSeek = now; seek(+e.target.value); }
+});
+$('scrub').addEventListener('change', e=>{ seek(+e.target.value); S.dragging = false; });
+for (const x of ['pointerup','pointercancel','touchend']) $('scrub').addEventListener(x, ()=>{ if (S.dragging){ seek(+$('scrub').value); S.dragging=false; } });
+$('rates').addEventListener('click', e=>{
+  const b = e.target.closest('button'); if (!b) return;
+  S.rate = +b.dataset.r;
+  for (const x of $('rates').children) x.setAttribute('aria-pressed', x===b);
+  for (const t of Object.values(tiles)) t.video.playbackRate = S.rate;
+});
+$('layouts').addEventListener('click', e=>{ const b=e.target.closest('button'); if (b && ev) setLayout(b.dataset.l); });
+$('full').addEventListener('click', ()=>{
+  const stage = $('stage');
+  try{
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (stage.requestFullscreen) stage.requestFullscreen().catch(()=>{});
+    else if (S.master && S.master.webkitEnterFullscreen) S.master.webkitEnterFullscreen();
+  }catch(_){}
+});
+addEventListener('keydown', e=>{
+  if (!ev || e.target.closest('input,button')) return;
+  if (e.key===' '){ e.preventDefault(); toggle(); }
+  else if (e.key==='ArrowLeft') seek(globalTime()-5);
+  else if (e.key==='ArrowRight') seek(globalTime()+5);
+});
+const wrap = $('wrap');
+addEventListener('dragover', e=>{ e.preventDefault(); wrap.classList.add('drop'); });
+addEventListener('dragleave', ()=>wrap.classList.remove('drop'));
+addEventListener('drop', e=>{ e.preventDefault(); wrap.classList.remove('drop'); const fs=[...(e.dataTransfer?.files||[])]; if (fs.length) addFiles(fs); });
+</script>
+</body>
+</html>
